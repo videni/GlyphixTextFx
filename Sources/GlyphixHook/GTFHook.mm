@@ -1,6 +1,7 @@
 //
 //  Created by ktiays on 2025/3/1.
 //  Copyright (c) 2025 ktiays. All rights reserved.
+//  MateText 本地改动。实现的 block 参数类型与头文件对齐，消除本地包编译警告。
 //
 
 #import <objc/message.h>
@@ -10,14 +11,14 @@
 
 @implementation NSObject (GTFHook)
 
-- (void)gtf_addInstanceMethod:(SEL)selector withBlock:(void (^)(id))block {
+- (void)gtf_addInstanceMethod:(SEL)selector withBlock:(void (^)(NSObject *))block {
     IMP imp = imp_implementationWithBlock(^(id object, SEL selector) {
         block(object);
     });
     class_addMethod(self.class, selector, imp, "v@:");
 }
 
-- (void)gtf_addInstanceMethod:(SEL)selector withCGRectArgBlock:(void (^)(id, CGRect))block {
+- (void)gtf_addInstanceMethod:(SEL)selector withCGRectArgBlock:(void (^)(NSObject *, CGRect))block {
     IMP imp = imp_implementationWithBlock(^(id object, CGRect arg) {
         block(object, arg);
     });
@@ -25,14 +26,14 @@
     class_addMethod(self.class, selector, imp, type.c_str());
 }
 
-- (void)gtf_addInstanceMethod:(SEL)selector withBlockReturnsBoolean:(BOOL (^)(id))block {
+- (void)gtf_addInstanceMethod:(SEL)selector withBlockReturnsBoolean:(BOOL (^)(NSObject *))block {
     IMP imp = imp_implementationWithBlock(^(id object) {
         return block(object);
     });
     class_addMethod(self.class, selector, imp, "c@:");
 }
 
-- (void)gtf_addInstanceMethod:(SEL)selector withBlockReturnsCGFloat:(CGFloat (^)(id))block {
+- (void)gtf_addInstanceMethod:(SEL)selector withBlockReturnsCGFloat:(CGFloat (^)(NSObject *))block {
     IMP imp = imp_implementationWithBlock(^(id object) {
         return block(object);
     });

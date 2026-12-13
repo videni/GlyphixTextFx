@@ -1,6 +1,7 @@
 //
 //  Created by ktiays on 2024/11/16.
 //  Copyright (c) 2024 ktiays. All rights reserved.
+//  MateText 本地改动。仅在字形或颜色过渡期间订阅屏幕刷新，避免静止文字维持高刷新率。
 //
 
 import Choreographer
@@ -43,12 +44,14 @@ open class GlyphixTextLayer: CALayer {
     public var textColor: PlatformColor = .glyphixDefaultColor {
         didSet {
             colorAnimation.target = textColor.resolvedRgbColor(with: effectiveAppearance)
-            if disablesAnimations {
+            if disablesAnimations || makeDisplaySyncObserver == nil {
                 colorAnimation.velocity = .zero
                 colorAnimation.value = colorAnimation.target
                 for (layer, _) in layerStates {
                     updateLayerColor(layer)
                 }
+            } else {
+                startDisplaySyncIfNeeded()
             }
         }
     }
@@ -61,6 +64,9 @@ open class GlyphixTextLayer: CALayer {
 
     /// A Boolean value that indicates the direction of the text animation.
     public var countsDown: Bool = false
+
+    /// 为 true 时逐字过渡从最后一个字开始、往前依次进行，看着像从右往左倒回去。
+    public var staggersFromTrailing: Bool = false
 
     /// The technique for aligning the text.
     ///
@@ -118,12 +124,23 @@ open class GlyphixTextLayer: CALayer {
     /// A Boolean value that indicates whether views should disable animations.
     public var disablesAnimations: Bool = false {
         didSet {
-            if oldValue == disablesAnimations || !disablesAnimations {
-                return
+            guard oldValue != disablesAnimations else { return }
+            if sweepDuration != nil { setNeedsLayout() }
+            guard disablesAnimations else { return }
+            if makeDisplaySyncObserver != nil {
+                MainActor.assumeIsolated { stopDisplaySync() }
             }
             updateLayersToTarget()
         }
     }
+
+    var sweepDuration: CFTimeInterval? {
+        didSet { if oldValue != sweepDuration { setNeedsLayout() } }
+    }
+
+    var animatesTextChanges = true
+
+    private var textSweep: GlyphixTextSweep?
 
     /// A Boolean value that indicates whether blur effect is enabled when transitioning text.
     public var isBlurEffectEnabled: Bool = true {
@@ -193,27 +210,62 @@ open class GlyphixTextLayer: CALayer {
         }
     }
 
-    /// The display sync observer that drives animations of this layer.
-    ///
-    /// Clients must invalidate the observer when tearing down, and the
-    /// layer will only set `frameUpdateHandler` of the observer.
+    // 仅在标签进入窗口后提供工厂。此时图层状态随视图在主线程更新。
+    private var makeDisplaySyncObserver: (@MainActor () throws -> VSyncObserver)?
     @MainActor
-    var displaySyncObserver: VSyncObserver? {
-        didSet {
-            configureDisplaySyncObserver()
-        }
-    }
+    private var displaySyncObserver: VSyncObserver?
+    @MainActor
     private var lastFrameTimestamp: CFTimeInterval?
 
     @MainActor
-    private func configureDisplaySyncObserver() {
-        guard let displaySyncObserver else {
+    var isDisplaySyncActive: Bool {
+        displaySyncObserver != nil
+    }
+
+    @MainActor
+    func setDisplaySyncObserverFactory(_ factory: (@MainActor () throws -> VSyncObserver)?) {
+        if displaySyncObserver != nil {
+            stopDisplaySync()
+            updateLayersToTarget()
+        }
+        makeDisplaySyncObserver = factory
+        if factory == nil { textSweep?.remove(from: self) }
+        if sweepDuration != nil { setNeedsLayout() }
+    }
+
+    private var hasPendingTransition: Bool {
+        !colorAnimation.isCompleted || layerStates.values.contains { $0.isAnimating || $0.invalid }
+    }
+
+    private func startDisplaySyncIfNeeded() {
+        guard let makeDisplaySyncObserver, !disablesAnimations else {
             return
         }
-        lastFrameTimestamp = nil
-        displaySyncObserver.frameUpdateHandler = { [weak self] context in
-            self?.animateTransition(with: context)
+        MainActor.assumeIsolated {
+            guard displaySyncObserver == nil, hasPendingTransition else {
+                return
+            }
+            guard let observer = try? makeDisplaySyncObserver() else {
+                updateLayersToTarget()
+                return
+            }
+            lastFrameTimestamp = nil
+            displaySyncObserver = observer
+            observer.frameUpdateHandler = { [weak self, weak observer] context in
+                guard let self else {
+                    try? observer?.invalidate()
+                    return
+                }
+                self.animateTransition(with: context)
+            }
         }
+    }
+
+    @MainActor
+    private func stopDisplaySync() {
+        try? displaySyncObserver?.invalidate()
+        displaySyncObserver = nil
+        lastFrameTimestamp = nil
     }
 
     override public func action(forKey key: String) -> (any CAAction)? {
@@ -234,9 +286,30 @@ open class GlyphixTextLayer: CALayer {
             updateTextLayout()
         }
 
+        updateTextSweep()
+
         for (_, state) in layerStates {
             updateFrame(with: state)
         }
+    }
+
+    private func updateTextSweep() {
+        guard let duration = sweepDuration, duration.isFinite, duration > 0,
+              !disablesAnimations, makeDisplaySyncObserver != nil, !bounds.isEmpty,
+              let width = textLayout?.size.width, width > 0 else {
+            textSweep?.remove(from: self)
+            return
+        }
+        let freeWidth = containerBounds.width - width
+        let offset = switch alignment {
+        case .leading: CGFloat.zero
+        case .center: freeWidth / 2
+        case .trailing: freeWidth
+        }
+        let sweep = textSweep ?? GlyphixTextSweep()
+        textSweep = sweep
+        let start = containerBounds.minX + offset
+        sweep.update(on: self, textRange: start...(start + width), duration: duration)
     }
 
     func effectiveAppearanceDidChange(_ appearance: Appearance) {
@@ -541,7 +614,7 @@ extension GlyphixTextLayer {
             }
         }
 
-        if disablesAnimations {
+        if !animatesTextChanges || disablesAnimations || makeDisplaySyncObserver == nil {
             updateLayersToTarget()
             return
         }
@@ -555,13 +628,14 @@ extension GlyphixTextLayer {
         let length = TimeInterval(max(appearCount, disappearCount))
         let delayInterval: TimeInterval = (length == 0 ? 0 : 0.2 / length)
         for (index, state) in stateNeedsAppearAnimation.enumerated() {
-            state.delay = TimeInterval(index) * delayInterval
+            let order = staggersFromTrailing ? appearCount - 1 - index : index
+            state.delay = TimeInterval(order) * delayInterval
             state.configureAnimation(with: .appear, countsDown: countsDown)
         }
 
         invalidStates
             .sorted {
-                $0.1.frame.minX < $1.1.frame.minX
+                staggersFromTrailing ? $0.1.frame.minX > $1.1.frame.minX : $0.1.frame.minX < $1.1.frame.minX
             }
             .enumerated()
             .forEach {
@@ -571,29 +645,27 @@ extension GlyphixTextLayer {
                 }
                 state.configureAnimation(with: .disappear, countsDown: countsDown)
             }
+        startDisplaySyncIfNeeded()
     }
 
     func updateLayerColor(_ layer: CALayer) {
         layer.setValue(colorAnimation.value.cgColor, forKeyPath: ColorAddFilter.inputColorKeyPath)
     }
 
-    func animateTransition(with context: VSyncEventContext) {
-        if disablesAnimations {
-            return
-        }
-
+    @MainActor
+    private func animateTransition(with context: VSyncEventContext) {
         #if DEBUG && os(iOS)
         let animationFactor: TimeInterval = 1 / TimeInterval(UIAnimationDragCoefficient())
         #else
         let animationFactor: TimeInterval = 1
         #endif
-        defer { lastFrameTimestamp = context.targetTimestamp }
         let duration =
             if let lastFrameTimestamp {
                 Double(context.targetTimestamp - lastFrameTimestamp) * animationFactor
             } else {
                 0.0
             }
+        lastFrameTimestamp = context.targetTimestamp
         if duration == 0 {
             return
         }
@@ -625,6 +697,9 @@ extension GlyphixTextLayer {
             }
         }
         cleanUpStates(removeStates)
+        if !hasPendingTransition {
+            stopDisplaySync()
+        }
     }
 
     func updateLayerState(_ state: LayerState, deltaTime: TimeInterval) {

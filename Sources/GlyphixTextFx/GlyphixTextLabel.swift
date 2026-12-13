@@ -1,6 +1,8 @@
 //
 //  Created by ktiays on 2024/11/16.
 //  Copyright (c) 2024 ktiays. All rights reserved.
+//  MateText 本地改动。窗口切换只登记刷新来源，避免静止标签常驻屏幕刷新回调。
+//  显式构造动态 Selector，消除本地包编译时对未声明选择器的警告。
 //
 
 import Foundation
@@ -54,6 +56,12 @@ open class GlyphixTextLabel: PlatformView {
         get { textLayer.countsDown }
     }
 
+    /// 为 true 时逐字过渡从最后一个字往前依次进行。
+    open var staggersFromTrailing: Bool {
+        set { textLayer.staggersFromTrailing = newValue }
+        get { textLayer.staggersFromTrailing }
+    }
+
     /// The technique for aligning the text.
     ///
     /// The default value for this property is `left`.
@@ -93,6 +101,18 @@ open class GlyphixTextLabel: PlatformView {
         get { textLayer.disablesAnimations }
     }
 
+    /// 控制换字时的逐字过渡。
+    public var animatesTextChanges: Bool {
+        set { textLayer.animatesTextChanges = newValue }
+        get { textLayer.animatesTextChanges }
+    }
+
+    /// 扫光单程的秒数。到达另一端后折返循环，设为 nil 关闭。
+    public var sweepDuration: TimeInterval? {
+        set { textLayer.sweepDuration = newValue }
+        get { textLayer.sweepDuration }
+    }
+
     /// A Boolean value that indicates whether blur effect is enabled when transitioning text.
     ///
     /// Blur is a visual effect that incurs significant performance overhead.
@@ -110,9 +130,11 @@ open class GlyphixTextLabel: PlatformView {
         didSet {
             _invalidateIntrinsicContentSize()
             #if os(iOS) || os(tvOS)
-            let needsDoubleUpdateConstraintsPass = self.gtf_invokeSuper(forSelectorReturnsBoolean: "_needsDoubleUpdateConstraintsPass")
+            let needsDoubleUpdateConstraintsPass = self.gtf_invokeSuper(
+                forSelectorReturnsBoolean: Selector(("_needsDoubleUpdateConstraintsPass"))
+            )
             self.gtf_invokeSuper(
-                for: "_needsDoubleUpdateConstraintsPassMayHaveChangedFrom:",
+                for: Selector(("_needsDoubleUpdateConstraintsPassMayHaveChangedFrom:")),
                 withBooleanArgReturnsBoolean: needsDoubleUpdateConstraintsPass
             )
             #endif
@@ -192,10 +214,9 @@ open class GlyphixTextLabel: PlatformView {
         super.willMove(toWindow: newWindow)
         if let window = newWindow {
             textLayer.textContentsScale = window.screen.scale
-            textLayer.displaySyncObserver = try? .init()
+            textLayer.setDisplaySyncObserverFactory { try .init() }
         } else {
-            try? textLayer.displaySyncObserver?.invalidate()
-            textLayer.displaySyncObserver = nil
+            textLayer.setDisplaySyncObserverFactory(nil)
         }
     }
 
@@ -209,7 +230,7 @@ open class GlyphixTextLabel: PlatformView {
     }
 
     private func configureAutoLayoutMethods() {
-        with("_prepareForFirstIntrinsicContentSizeCalculation") { sel in
+        with(Selector(("_prepareForFirstIntrinsicContentSizeCalculation"))) { sel in
             self.gtf_addInstanceMethod(sel) { this in
                 guard let textLabel = this as? GlyphixTextLabel else {
                     return
@@ -218,7 +239,7 @@ open class GlyphixTextLabel: PlatformView {
                 textLabel.gtf_invokeSuper(for: sel)
             }
         }
-        with("_prepareForSecondIntrinsicContentSizeCalculationWithLayoutEngineBounds:") { sel in
+        with(Selector(("_prepareForSecondIntrinsicContentSizeCalculationWithLayoutEngineBounds:"))) { sel in
             self.gtf_addInstanceMethod(sel) { this, bounds in
                 guard let textLabel = this as? GlyphixTextLabel else {
                     return
@@ -228,7 +249,7 @@ open class GlyphixTextLabel: PlatformView {
                 textLabel.gtf_invokeSuper(for: sel, with: bounds)
             }
         }
-        with("_needsDoubleUpdateConstraintsPass") { sel in
+        with(Selector(("_needsDoubleUpdateConstraintsPass"))) { sel in
             self.gtf_addInstanceMethod(sel) { this in
                 guard let textLabel = this as? GlyphixTextLabel else {
                     return false
@@ -237,7 +258,7 @@ open class GlyphixTextLabel: PlatformView {
                 return textLabel.needsDoubleUpdateConstraintsPass
             }
         }
-        with("_preferredMaxLayoutWidth") { sel in
+        with(Selector(("_preferredMaxLayoutWidth"))) { sel in
             self.gtf_addInstanceMethod(sel) { this in
                 guard let textLabel = this as? GlyphixTextLabel else {
                     return 0
@@ -270,10 +291,9 @@ open class GlyphixTextLabel: PlatformView {
         super.viewWillMove(toWindow: newWindow)
         if let newWindow, let screen = newWindow.screen {
             textLayer.textContentsScale = screen.backingScaleFactor
-            textLayer.displaySyncObserver = try? .init(screen: screen)
+            textLayer.setDisplaySyncObserverFactory { try .init(screen: screen) }
         } else {
-            try? textLayer.displaySyncObserver?.invalidate()
-            textLayer.displaySyncObserver = nil
+            textLayer.setDisplaySyncObserverFactory(nil)
         }
     }
 
@@ -291,10 +311,10 @@ open class GlyphixTextLabel: PlatformView {
             return
         }
 
-        guard let engine = self.perform("_layoutEngine").takeUnretainedValue() as? NSObject else {
+        guard let engine = self.perform(Selector(("_layoutEngine"))).takeUnretainedValue() as? NSObject else {
             return
         }
-        engine.perform("optimize")
+        engine.perform(Selector(("optimize")))
         guard let imp = self.gtf_getImplementation(for: sel_registerName("nsis_frame")) else {
             return
         }

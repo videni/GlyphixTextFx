@@ -20,6 +20,7 @@ public struct GlyphixText {
     private var lineLimit: Int?
     private var isBlurEffectEnabled: Bool?
     private var isAnimationDisabled: Bool?
+    private var staggersFromTrailing = false
 
     @Environment(\.glyphixTextFont) private var environmentFont
     @Environment(\.glyphixTextColor) private var environmentTextColor
@@ -50,6 +51,7 @@ public struct GlyphixText {
         view.font = font ?? (environmentFont ?? .glyphixDefaultFont)
         view.textColor = textColor ?? (environmentTextColor ?? .glyphixDefaultColor)
         view.countsDown = countsDown
+        view.staggersFromTrailing = staggersFromTrailing
         view.numberOfLines = lineLimit ?? (environmentLineLimit ?? 0)
         view.textAlignment =
             if let alignment {
@@ -202,6 +204,13 @@ extension GlyphixText {
     public func glyphixTextColor(_ color: PlatformColor) -> Self {
         var view = self
         view.textColor = color
+        return view
+    }
+
+    /// 为 true 时逐字过渡从最后一个字往前依次进行，看着像从右往左倒回去。
+    public func staggersFromTrailing(_ staggers: Bool = true) -> Self {
+        var view = self
+        view.staggersFromTrailing = staggers
         return view
     }
 
